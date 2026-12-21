@@ -302,6 +302,20 @@ export function simulateAddConnector(attempt: AddAttempt): AddOutcome {
     }
   }
 
+  for (const k of vaulted.keys()) {
+    if (planKeys.length > 0 && !planKeys.includes(k)) {
+      return {
+        ok: false,
+        status: 400,
+        assignedName,
+        message: `${k} is not a key of ${assignedName}.`,
+        storedKeys: [],
+        after: afterBase,
+        mappedKeys,
+      };
+    }
+  }
+
   const missingPlanKeys = planKeys.filter((k) => !vaulted.has(k));
   if (missingPlanKeys.length > 0) {
     const formMissingKeys = missingPlanKeys.map((k) =>
@@ -391,7 +405,7 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
     title: 'CLI ms365: Silent Email Overwrite + Shared Token Cache',
     badge: '#6162 residual',
     summary:
-      'Alice already connected ms365. Running `taskdesk add ms365 --email bob@example.com` without `--account` silently overwrites Alice and reuses her MS365 token cache on upstream.',
+      'Alice already connected ms365. Running taskdesk add ms365 --email bob@example.com without --account silently overwrites Alice and reuses her MS365 token cache on upstream.',
     attempt: {
       channel: 'cli',
       service: 'ms365',
@@ -414,7 +428,7 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
     title: 'Web Connect: Pending ms365 Account Takeover',
     badge: '#6162 residual',
     summary:
-      'Alice started ms365 sign-in (`pendingSignin: true`). Because pending connectors are excluded from `working`, upstream Web Connect lets Bob overwrite Alice without an account label.',
+      'Alice started ms365 sign-in (pendingSignin: true). Because pending connectors are excluded from working, upstream Web Connect lets Bob overwrite Alice without an account label.',
     attempt: {
       channel: 'web',
       service: 'ms365',
@@ -435,10 +449,10 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
   },
   {
     id: 'web-registry-weather-2',
-    title: 'Web Connect: Colliding Registry `weather-2` Key Rename 400',
+    title: 'Web Connect: Colliding Registry weather-2 Key Rename 400',
     badge: '#6164 residual',
     summary:
-      'A colliding MCP Registry entry is assigned `weather-2` with plan key `MCP_WEATHER_2_TOKEN`. Upstream `accountKey()` ignores colliding prefixes and fails with HTTP 400.',
+      'A colliding MCP Registry entry is assigned weather-2 with plan key MCP_WEATHER_2_TOKEN. Upstream accountKey() ignores colliding prefixes and fails with HTTP 400.',
     attempt: {
       channel: 'web',
       service: 'weather',
@@ -462,7 +476,7 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
     title: 'CLI linear: Same-Email Re-Add Allowed (Case-Insensitive)',
     badge: 'Invariant',
     summary:
-      'Re-adding `linear` with `ALICE@example.com` (same user as `alice@example.com`) updates credentials in place cleanly in both upstream and patched.',
+      'Re-adding linear with ALICE@example.com (same user as alice@example.com) updates credentials in place cleanly in both upstream and patched.',
     attempt: {
       channel: 'cli',
       service: 'linear',
@@ -484,10 +498,10 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
   },
   {
     id: 'cli-ms365-isolated-work',
-    title: 'CLI ms365: Properly Isolated `--account work`',
+    title: 'CLI ms365: Properly Isolated --account work',
     badge: 'Invariant',
     summary:
-      'Passing `--account work` creates `ms365-work` with its own isolated token cache path while preserving Alice’s `ms365` connector untouched.',
+      'Passing --account work creates ms365-work with its own isolated token cache path while preserving Alice’s ms365 connector untouched.',
     attempt: {
       channel: 'cli',
       service: 'ms365',
@@ -508,10 +522,10 @@ export const CONNECTOR_PRESETS: ConnectorPreset[] = [
   },
   {
     id: 'web-linear-second-account',
-    title: 'Web Connect: Second Account Key Suffixing (`--account acme`)',
+    title: 'Web Connect: Second Account Key Suffixing (--account acme)',
     badge: 'Invariant',
     summary:
-      'Adding a second Linear account (`acme`) maps form field `LINEAR_API_KEY` to `LINEAR_API_KEY_ACME` without clobbering the first Linear connector.',
+      'Adding a second Linear account (acme) maps form field LINEAR_API_KEY to LINEAR_API_KEY_ACME without clobbering the first Linear connector.',
     attempt: {
       channel: 'web',
       service: 'linear',

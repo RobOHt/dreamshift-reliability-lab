@@ -88,6 +88,10 @@ export default function App() {
   const evalSummary = useMemo(() => runEvalSuite(), []);
 
   useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [activeTab]);
+
+  useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;

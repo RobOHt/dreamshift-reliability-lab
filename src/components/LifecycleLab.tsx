@@ -233,14 +233,16 @@ export default function LifecycleLab() {
 
   const effectiveUnmount = Math.min(unmountAtSec, Math.max(1, durationSec - 1));
 
+  const passUnmount = scenario === 'connectors-unmount' ? effectiveUnmount : undefined;
+
   const upstreamResult = useMemo(
-    () => simulateLifecycle(scenario, 'upstream', durationSec, effectiveUnmount),
-    [scenario, durationSec, effectiveUnmount]
+    () => simulateLifecycle(scenario, 'upstream', durationSec, passUnmount),
+    [scenario, durationSec, passUnmount]
   );
 
   const patchedResult = useMemo(
-    () => simulateLifecycle(scenario, 'patched', durationSec, effectiveUnmount),
-    [scenario, durationSec, effectiveUnmount]
+    () => simulateLifecycle(scenario, 'patched', durationSec, passUnmount),
+    [scenario, durationSec, passUnmount]
   );
 
   return (

@@ -432,7 +432,21 @@ a:hover {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.card-header > :first-child {
+  min-width: 0;
+}
+
+.card-header > :last-child {
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .card-header {
+    flex-wrap: wrap;
+  }
 }
 
 .card-title {
@@ -862,8 +876,20 @@ a:hover {
 /* Connectors Lab */
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+
+@media (max-width: 1120px) {
+  .preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .preset-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .preset-card {
@@ -1180,13 +1206,20 @@ a:hover {
 
 .trace-row {
   display: grid;
-  grid-template-columns: 96px 130px minmax(0, 1fr) auto;
-  gap: 12px;
+  grid-template-columns: 166px 205px minmax(0, 1fr) auto;
+  gap: 14px;
   align-items: center;
   padding: 10px 12px;
   border-radius: var(--radius-md);
   background: var(--surface-inset);
   border: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 960px) {
+  .trace-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
 }
 
 .trace-row-bug {

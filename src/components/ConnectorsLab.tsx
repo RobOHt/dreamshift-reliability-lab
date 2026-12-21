@@ -38,13 +38,16 @@ function OutcomeCard({
   variant,
   channel,
   outcome,
+  siblingOk,
 }: {
   title: string;
   variant: 'upstream' | 'patched';
   channel: 'cli' | 'web';
   outcome: AddOutcome;
+  siblingOk: boolean;
 }) {
   const hasHazard = Boolean(outcome.overwrittenConnector || outcome.sharedTokenCacheWith);
+  const isUnexpectedReject = variant === 'upstream' && !outcome.ok && siblingOk;
   const statusPrefix = channel === 'web' ? 'HTTP' : 'CLI';
 
   return (
@@ -64,7 +67,7 @@ function OutcomeCard({
         <div className="pill-group">
           <span
             className={`badge mono num ${
-              hasHazard
+              hasHazard || isUnexpectedReject
                 ? 'badge-rose'
                 : outcome.ok
                   ? 'badge-emerald'
@@ -77,14 +80,20 @@ function OutcomeCard({
           </span>
           <span
             className={`badge ${
-              hasHazard
+              hasHazard || isUnexpectedReject
                 ? 'badge-rose'
                 : outcome.ok
                   ? 'badge-emerald'
                   : 'badge-amber'
             }`}
           >
-            {hasHazard ? 'Hazard' : outcome.ok ? 'Accepted' : 'Guarded'}
+            {hasHazard
+              ? 'Hazard'
+              : isUnexpectedReject
+                ? 'Rejected (Bug)'
+                : outcome.ok
+                  ? 'Accepted'
+                  : 'Guarded'}
           </span>
         </div>
       </div>
@@ -529,12 +538,14 @@ export default function ConnectorsLab() {
           variant="upstream"
           channel={channel}
           outcome={upstreamOutcome}
+          siblingOk={patchedOutcome.ok}
         />
         <OutcomeCard
           title="Patched Guard"
           variant="patched"
           channel={channel}
           outcome={patchedOutcome}
+          siblingOk={upstreamOutcome.ok}
         />
       </div>
     </div>
