@@ -1,0 +1,205 @@
+diff --git a/server/usagelog.test.ts b/server/usagelog.test.ts
+index bd03cbc..f9810be 100644
+--- a/server/usagelog.test.ts
++++ b/server/usagelog.test.ts
+@@ -437,3 +437,67 @@ test('cold Bots usage yields between days and picks up changes during the read',
+ test('the classifier answer: a brace in prose around the JSON still reads it', () => {
+   assert.deepEqual(u.parseCategories('Grouped by {kind}:\n{"aaaaaaaa": "coding"}', ['aaaaaaaa']), { aaaaaaaa: 'coding' });
+ });
++
++test('usage ledger retains rows on ENOSPC and recovers exact counts across every short-write byte offset (#1843)', () => {
++  const baseDay = Date.parse('2025-04-10T12:00:00Z');
++  const dayFile = path.join(u.usageDir(), '2025-04-10.jsonl');
++  const mk = (id: string, o: number) => ({
++    type: 'assistant',
++    message: { id, model: 'claude-sonnet-4-6', usage: { input_tokens: 100, output_tokens: o, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
++  });
++  // 1) Transient ENOSPC keeps the row and writes it once space returns.
++  if (fs.existsSync(dayFile)) fs.unlinkSync(dayFile);
++  u.observeUsage({ task: 'enospc-t', kind: 'task' }, { ...mk('enospc-1', 42), });
++  u.setUsageWriterForTest(() => ({ written: 0, error: Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }) }));
++  try {
++    u.flushUsage(true);
++    u.setUsageWriterForTest(null);
++    u.flushUsage(true);
++  } finally {
++    u.setUsageWriterForTest(null);
++  }
++  const todayStart = Date.now() - 60_000;
++  const todayEnd = Date.now() + 60_000;
++  const recovered = u.loadLedgerRows(todayStart, todayEnd).filter((r) => r.task === 'enospc-t');
++  assert.deepEqual(recovered.map((r) => ('o' in r ? r.o : -1)), [42]);
++
++  // 2) Exhaustive short-write sweep across EVERY byte offset 0..N on a 3-row batch [7, 11, 19]: 0 drops, 0 duplicates.
++  const codexRows = [7, 11, 19].map((o, idx) => ({
++    id: `r${idx}`,
++    at: baseDay + idx * 1000,
++    model: 'gpt-5-codex',
++    input: 10,
++    cached: 0,
++    written: 0,
++    output: o,
++  }));
++  const expectedLineLen = Buffer.byteLength(
++    codexRows.map((r) => JSON.stringify({ id: `codex:th0:turn0:${r.id}`, t: r.at, task: 'sweep-t', k: 'task', v: 'codex', m: r.model, i: r.input, cr: r.cached, cw: r.written, o: r.output })).join('\n') + '\n',
++    'utf8',
++  );
++  for (let cut = 0; cut <= expectedLineLen + 16; cut++) {
++    if (fs.existsSync(dayFile)) fs.unlinkSync(dayFile);
++    u.recordCodexUsage({ task: 'sweep-t', kind: 'task' }, `th${cut}`, `turn${cut}`, codexRows, {});
++    let failedOnce = false;
++    u.setUsageWriterForTest((file, buf) => {
++      if (!failedOnce) {
++        failedOnce = true;
++        const n = Math.min(cut, buf.length);
++        if (n > 0) fs.appendFileSync(file, buf.subarray(0, n));
++        return { written: n, error: n < buf.length ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }) : undefined };
++      }
++      fs.appendFileSync(file, buf);
++      return { written: buf.length };
++    });
++    try {
++      u.flushUsage(true);
++      u.flushUsage(true);
++    } finally {
++      u.setUsageWriterForTest(null);
++    }
++    const got = u.loadLedgerRows(baseDay - 1000, baseDay + 10_000)
++      .filter((r) => r.task === 'sweep-t')
++      .map((r) => ('o' in r ? r.o : -1));
++    assert.deepEqual(got, [7, 11, 19], `byte offset ${cut}/${expectedLineLen} must yield exact [7, 11, 19]`);
++  }
++});
+diff --git a/server/usagelog.ts b/server/usagelog.ts
+index dad7970..7c27ed4 100644
+--- a/server/usagelog.ts
++++ b/server/usagelog.ts
+@@ -256,24 +256,118 @@ export function recordCodexUsage(ctx: UsageCtx, threadId: string, turnId: string
+   }
+ }
+ 
+-/** Writes the rows whose id was quiet for 20 s (all of them with `all`, e.g. when the service stops). */
++const MAX_PENDING_ROWS = 10_000;
++
++export type UsageWriteResult = { written: number; error?: Error };
++export type UsageBatchWriter = (file: string, buf: Buffer) => UsageWriteResult;
++
++function defaultWriteBatch(file: string, buf: Buffer): UsageWriteResult {
++  let fd: number | null = null;
++  let written = 0;
++  try {
++    fd = fs.openSync(file, 'a');
++    while (written < buf.length) {
++      const n = fs.writeSync(fd, buf, written, buf.length - written);
++      if (n <= 0) return { written, error: new Error('short write: 0 bytes written') };
++      written += n;
++    }
++    return { written };
++  } catch (e) {
++    return { written, error: e as Error };
++  } finally {
++    if (fd !== null) try { fs.closeSync(fd); } catch {}
++  }
++}
++
++let batchWriter: UsageBatchWriter = defaultWriteBatch;
++/** Test hook for simulating ENOSPC / short writes at exact byte offsets (#1843). */
++export function setUsageWriterForTest(fn: UsageBatchWriter | null): void {
++  batchWriter = fn ?? defaultWriteBatch;
++}
++
++function fileNeedsLeadingNewline(file: string): boolean {
++  try {
++    const st = fs.statSync(file);
++    if (st.size === 0) return false;
++    const fd = fs.openSync(file, 'r');
++    try {
++      const b = Buffer.allocUnsafe(1);
++      fs.readSync(fd, b, 0, 1, st.size - 1);
++      return b[0] !== 0x0a;
++    } finally {
++      fs.closeSync(fd);
++    }
++  } catch {
++    return false;
++  }
++}
++
++/** Writes the rows whose id was quiet for 20 s (all of them with `all`, e.g. when the service stops).
++ *  Keeps unwritten rows in `pending` on ENOSPC/I/O failures and tracks exact UTF-8 byte offsets so a short write
++ *  neither drops rows nor duplicates rows that already reached disk, and the next write isolates any torn line (#1843). */
+ export function flushUsage(all = true): void {
+   const now = Date.now();
+-  const out = new Map<string, string[]>();
+-  for (const [k, p] of pending) {
+-    if (!all && now - p.seen < 20_000) continue;
+-    pending.delete(k);
+-    if (typeof k === 'string' && k && 'o' in p.row) written.set(k, { i: p.row.i, cr: p.row.cr, cw: p.row.cw, o: p.row.o, at: now });
+-    const day = dayOf(p.row.t);
+-    out.set(day, [...(out.get(day) ?? []), JSON.stringify(p.row)]);
++  const byDay = new Map<string, { key: string | symbol; entry: Pending }[]>();
++  for (const [key, entry] of pending) {
++    if (!all && now - entry.seen < 20_000) continue;
++    const day = dayOf(entry.row.t);
++    const list = byDay.get(day);
++    if (list) list.push({ key, entry });
++    else byDay.set(day, [{ key, entry }]);
+   }
+   for (const [k, w] of written) if (now - w.at > WRITTEN_KEEP_MS) written.delete(k);
+-  if (!out.size) return;
++  if (!byDay.size) return;
+   try {
+     fs.mkdirSync(usageDir(), { recursive: true });
+-    for (const [day, lines] of out) fs.appendFileSync(path.join(usageDir(), `${day}.jsonl`), lines.join('\n') + '\n');
+   } catch (e) {
+     console.warn(`taskdesk: usage ledger: ${(e as Error).message}`);
++    return;
++  }
++  let hadFailure = false;
++  for (const [day, items] of byDay) {
++    const file = path.join(usageDir(), `${day}.jsonl`);
++    const parts: Buffer[] = [];
++    let offset = 0;
++    if (fileNeedsLeadingNewline(file)) {
++      const nl = Buffer.from('\n');
++      parts.push(nl);
++      offset += nl.length;
++    }
++    const spans: { key: string | symbol; entry: Pending; jsonEnd: number }[] = [];
++    for (const item of items) {
++      const jsonBuf = Buffer.from(JSON.stringify(item.entry.row), 'utf8');
++      const jsonEnd = offset + jsonBuf.length;
++      parts.push(jsonBuf, Buffer.from('\n'));
++      offset = jsonEnd + 1;
++      spans.push({ ...item, jsonEnd });
++    }
++    const buf = Buffer.concat(parts, offset);
++    const res = batchWriter(file, buf);
++    for (const s of spans) {
++      if (s.jsonEnd <= res.written) {
++        if (pending.get(s.key) === s.entry) pending.delete(s.key);
++        if (typeof s.key === 'string' && s.key && 'o' in s.entry.row) {
++          written.set(s.key, { i: s.entry.row.i, cr: s.entry.row.cr, cw: s.entry.row.cw, o: s.entry.row.o, at: now });
++        }
++      }
++    }
++    if (res.error || res.written < buf.length) {
++      hadFailure = true;
++      console.warn(`taskdesk: usage ledger: ${res.error ? res.error.message : `short write (${res.written}/${buf.length} bytes)`}`);
++    }
++  }
++  if (hadFailure && pending.size > MAX_PENDING_ROWS) {
++    const drop = pending.size - MAX_PENDING_ROWS;
++    let n = 0;
++    for (const k of pending.keys()) {
++      if (n++ >= drop) break;
++      pending.delete(k);
++    }
++    console.warn(`taskdesk: usage ledger: dropped ${drop} oldest buffered rows over cap (${MAX_PENDING_ROWS})`);
++  }
++  if (hadFailure && !timer) {
++    timer = setInterval(() => flushUsage(false), 10_000);
++    timer.unref?.();
+   }
+ }
+ // Rows still in the 20 s wait go to disk when the process ends: a stop right after a response (the Mac's SIGTERM

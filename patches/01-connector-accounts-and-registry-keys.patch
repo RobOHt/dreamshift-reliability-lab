@@ -1,0 +1,173 @@
+diff --git a/kit/lib/connectors.mjs b/kit/lib/connectors.mjs
+index 5115689..44cf684 100644
+--- a/kit/lib/connectors.mjs
++++ b/kit/lib/connectors.mjs
+@@ -249,7 +249,12 @@ export async function addConnector(input, { name: wanted, account, email, client
+   // --plan says it instead (`accounts`: every connector of the service), so Dreamshift asks for the name in its form.
+   const saved = loadConnectors()
+   const accounts = Object.keys(saved).filter(n => sameService(saved[n]))
++  const emailOf = o => (o?.email || (m?.account ? o?.env?.[m.account.env] : '') || '').trim()
++  const existingEmail = saved[name] && sameService(saved[name]) ? emailOf(saved[name]) : ''
+   if (!plan && !wanted && !label && accounts.length && !saved[name]) throw new Error(`${title} is connected already as ${accounts.join(', ')}. Add another account with --account <short name>, like --account work.`)
++  if (!plan && !wanted && !label && email && existingEmail && existingEmail.toLowerCase() !== email.trim().toLowerCase()) {
++    throw new Error(`${title} is connected already as ${name} (${existingEmail}). Add another account with --account <short name>, like --account work.`)
++  }
+   // A remote server whose sign-in the entry only guesses (the registry, a team entry, a pasted address): read it from
+   // its metadata. Our setups say theirs.
+   const guessed = !m || (m.source !== 'dreamshift' && m.auth.kind === 'oauth')
+@@ -257,7 +262,7 @@ export async function addConnector(input, { name: wanted, account, email, client
+   if (plan) {
+     const keys = secretsOf(c)
+     const login = guessed && c.type !== 'stdio' && !keys.length && !missingVars.length ? await loginMethod(c.url) : null
+-    return { name, kind: kindOf(login) ?? 'oauth', keys, vars: (m?.vars ?? []).map(v => v.name), accounts, missing: { keys: keys.filter(k => !hasSecret(k)), vars: missingVars } }
++    return { name, kind: kindOf(login) ?? 'oauth', keys, vars: (m?.vars ?? []).map(v => v.name), accounts, ...(existingEmail ? { existingEmail } : {}), missing: { keys: keys.filter(k => !hasSecret(k)), vars: missingVars } }
+   }
+   if (missingVars.length) throw new Error(`${name} needs ${missingVars.map(v => `--var ${v}=<value>`).join(' ')}${m.vars?.some(v => v.help) ? ` (${m.vars.filter(v => missingVars.includes(v.name) && v.help).map(v => `${v.name}: ${v.help}`).join('; ')})` : ''}`)
+   // Recipes and URLs: what login the server asks for, so the hint below is the right one.
+diff --git a/kit/test/connector-accounts.test.mjs b/kit/test/connector-accounts.test.mjs
+index 26b0875..c1ecf1f 100644
+--- a/kit/test/connector-accounts.test.mjs
++++ b/kit/test/connector-accounts.test.mjs
+@@ -95,3 +95,26 @@ test('rename by account: the name and the account follow, the keys stay as they
+   assert.equal(serviceOf('docs-a', { source: 'url', account: 'a' }), 'docs')
+   assert.equal(serviceOf('weather-2', { source: 'registry' }), 'weather-2')
+ })
++
++test('adding a second distinct email without --account refuses to overwrite the first account (#6162 residual)', async () => {
++  const first = { source: 'recipe', recipe: 'linear', type: 'http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer ${LINEAR_API_KEY}' }, email: 'alice@example.com' }
++  saveConnectors({ linear: first })
++  await assert.rejects(
++    addConnector('linear', { email: 'bob@example.com', noPrompt: true, quiet: true }),
++    /connected already as linear \(alice@example\.com\).*--account/,
++  )
++  assert.deepEqual(loadConnectors().linear, first, 'first account stays intact when adding a different email without --account')
++  const plan = await addConnector('linear', { email: 'bob@example.com', plan: true })
++  assert.equal(plan.existingEmail, 'alice@example.com')
++  // Re-adding the same email without --account still updates that account cleanly.
++  await addConnector('linear', { email: 'ALICE@example.com', noPrompt: true, quiet: true })
++  assert.equal(loadConnectors().linear.email, 'ALICE@example.com')
++  // And an email-scoped stdio connector (ms365) keeps its original token cache path intact too.
++  const ms = { source: 'recipe', recipe: 'ms365', type: 'stdio', command: 'npx', args: ['-y', '@softeria/ms-365-mcp-server'], env: { MS365_MCP_TOKEN_CACHE_PATH: '/tmp/ms365/token-cache.json' }, email: 'alice@example.com' }
++  saveConnectors({ ms365: ms })
++  await assert.rejects(
++    addConnector('ms365', { email: 'bob@example.com', noPrompt: true, quiet: true }),
++    /connected already as ms365 \(alice@example\.com\).*--account/,
++  )
++  assert.equal(loadConnectors().ms365.env.MS365_MCP_TOKEN_CACHE_PATH, '/tmp/ms365/token-cache.json')
++})
+diff --git a/server/connectorconnect.test.ts b/server/connectorconnect.test.ts
+index 0951470..061bc49 100644
+--- a/server/connectorconnect.test.ts
++++ b/server/connectorconnect.test.ts
+@@ -380,3 +380,11 @@ test('accountKey and serviceKey: a second account\'s own key names, both ways',
+   assert.equal(serviceKey('SHARED', 'acme'), 'SHARED');
+   assert.equal(serviceKey('_ACME', 'acme'), '_ACME');
+ });
++
++test('accountKey and serviceKey map colliding registry prefixes without --account (#6164 residual)', async () => {
++  const { accountKey, serviceKey } = await import('./routes/connectorcatalog.ts');
++  assert.equal(accountKey('MCP_WEATHER_TOKEN', ['MCP_WEATHER_2_TOKEN'], undefined, 'weather-2'), 'MCP_WEATHER_2_TOKEN');
++  assert.equal(serviceKey('MCP_WEATHER_2_TOKEN', undefined, 'weather-2'), 'MCP_WEATHER_TOKEN');
++  assert.equal(accountKey('LINEAR_API_KEY', ['LINEAR_API_KEY_WORK'], 'work', 'linear-work'), 'LINEAR_API_KEY_WORK');
++  assert.equal(serviceKey('LINEAR_API_KEY_WORK', 'work', 'linear-work'), 'LINEAR_API_KEY');
++});
+diff --git a/server/routes/connectorcatalog.ts b/server/routes/connectorcatalog.ts
+index 2ba9c56..3135dec 100644
+--- a/server/routes/connectorcatalog.ts
++++ b/server/routes/connectorcatalog.ts
+@@ -158,14 +158,15 @@ function checkKeyValue(name: string, value: string) {
+ }
+ 
+ /** `accounts`: every connector of the same service (the kit's madeFrom: recipe, registry entry or address). */
+-type Plan = { name: string; kind: string; keys: string[]; vars: string[]; accounts: string[]; missing: { keys: string[]; vars: string[] } };
++type Plan = { name: string; kind: string; keys: string[]; vars: string[]; accounts: string[]; existingEmail?: string; missing: { keys: string[]; vars: string[] } };
+ const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+ function planOf(j: unknown): Plan {
+   const o = (j && typeof j === 'object' ? j : {}) as Record<string, unknown>;
+   const m = (o.missing && typeof o.missing === 'object' ? o.missing : {}) as Record<string, unknown>;
+   const name = typeof o.name === 'string' ? o.name : '';
+   if (!/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(name)) throw new KitError('taskdesk did not say which connector it would add.', null);
+-  return { name, kind: typeof o.kind === 'string' ? o.kind : 'none', keys: names(o.keys), vars: names(o.vars), accounts: names(o.accounts), missing: { keys: names(m.keys), vars: names(m.vars) } };
++  const existingEmail = typeof o.existingEmail === 'string' && o.existingEmail.trim() ? o.existingEmail.trim() : undefined;
++  return { name, kind: typeof o.kind === 'string' ? o.kind : 'none', keys: names(o.keys), vars: names(o.vars), accounts: names(o.accounts), ...(existingEmail ? { existingEmail } : {}), missing: { keys: names(m.keys), vars: names(m.vars) } };
+ }
+ 
+ /** The vault name of an OAuth app's client secret for a connector (`--client-secret-key`). */
+@@ -184,16 +185,38 @@ export const accountName = (s: string) =>
+     .slice(0, 40) || s;
+ /** The kit's suffix of a second account's own keys (kit/lib/connectors.mjs: `--account acme` → LINEAR_API_KEY_ACME). */
+ const accountSuffix = (account: string) => `_${account.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+-/** A key name the form sent (the service's, LINEAR_API_KEY) as the connector's own: the account's when only that is in the plan. */
+-export function accountKey(name: string, planKeys: string[], account?: string): string {
+-  if (!account || planKeys.includes(name)) return name;
+-  const own = `${name}${accountSuffix(account)}`;
+-  return planKeys.includes(own) ? own : name;
++/** Colliding registry server prefixes (`weather` → `weather-2` renames `MCP_WEATHER_*` to `MCP_WEATHER_2_*`). */
++function collidedPrefixes(planName?: string): [string, string] | null {
++  if (!planName || !/^.+-\d+$/.test(planName)) return null;
++  const base = planName.replace(/-\d+$/, '');
++  const up = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
++  return [`MCP_${up(base)}_`, `MCP_${up(planName)}_`];
+ }
+-/** The other way: a second account's own key by the service's name, as the form knows it. */
+-export function serviceKey(name: string, account?: string): string {
+-  const sfx = account ? accountSuffix(account) : '';
+-  return sfx && name.endsWith(sfx) && name.length > sfx.length ? name.slice(0, -sfx.length) : name;
++/** A key name the form sent (the service's, LINEAR_API_KEY) as the connector's own: the account's or colliding registry name when in the plan. */
++export function accountKey(name: string, planKeys: string[], account?: string, planName?: string): string {
++  if (planKeys.includes(name)) return name;
++  if (account) {
++    const own = `${name}${accountSuffix(account)}`;
++    if (planKeys.includes(own)) return own;
++  } else {
++    const pfx = collidedPrefixes(planName);
++    if (pfx && name.startsWith(pfx[0])) {
++      const renamed = `${pfx[1]}${name.slice(pfx[0].length)}`;
++      if (planKeys.includes(renamed)) return renamed;
++    }
++  }
++  return name;
++}
++/** The other way: a second account's or colliding registry server's key by the service's name, as the form knows it. */
++export function serviceKey(name: string, account?: string, planName?: string): string {
++  if (account) {
++    const sfx = accountSuffix(account);
++    if (name.endsWith(sfx) && name.length > sfx.length) return name.slice(0, -sfx.length);
++  } else {
++    const pfx = collidedPrefixes(planName);
++    if (pfx && name.startsWith(pfx[1])) return `${pfx[0]}${name.slice(pfx[1].length)}`;
++  }
++  return name;
+ }
+ 
+ /** What `taskdesk add` gets for a catalog id: a registry entry's name, an https address, or the manifest id. */
+@@ -240,13 +263,14 @@ async function connect(ctx: Ctx, req: http.IncomingMessage, w: Who, body: Record
+   const needs = await needsOf(w);
+   const working = plan.accounts.filter((n) => !needs.has(n));
+   if (account && working.includes(plan.name)) throw new Bad(`You have an account named “${account}” of it already (${plan.name}): pick another name.`);
+-  if (!account && (working.includes(plan.name) || (plan.accounts.length > 0 && !plan.accounts.includes(plan.name)))) {
++  const emailConflict = !!email && !!plan.existingEmail && plan.existingEmail.toLowerCase() !== email.trim().toLowerCase();
++  if (!account && (working.includes(plan.name) || emailConflict || (plan.accounts.length > 0 && !plan.accounts.includes(plan.name)))) {
+     return { status: 400, body: { error: `It is connected already as ${plan.accounts.join(', ')}. To add another account, give it a short name of its own.`, plan, missing: { keys: [], vars: [], account: plan.accounts } } };
+   }
+-  // A second account's keys carry its name (LINEAR_API_KEY_ACME): the form names the service's keys, Connect stores
+-  // each as the account's own.
++  // A second account's keys carry its name (LINEAR_API_KEY_ACME), and a colliding registry entry carries its numbered
++  // prefix (MCP_WEATHER_2_TOKEN): the form names the service's keys, Connect stores each as the connector's own.
+   for (const k of Object.keys(keys)) {
+-    const own = accountKey(k, plan.keys, account);
++    const own = accountKey(k, plan.keys, account, plan.name);
+     if (own === k) continue;
+     keys[own] = keys[k];
+     delete keys[k];
+@@ -261,8 +285,8 @@ async function connect(ctx: Ctx, req: http.IncomingMessage, w: Who, body: Record
+   };
+   if (missing.keys.length || missing.vars.length || missing.clientId) {
+     const what = [...missing.keys, ...missing.vars, ...(missing.clientId ? ['the client id'] : [])].join(', ');
+-    // The form marks its fields by the service's key names (LINEAR_API_KEY), also for a second account's own keys.
+-    return { status: 400, body: { error: `${plan.name} needs ${what}.`, plan, missing: { ...missing, keys: missing.keys.map((k) => serviceKey(k, account)) } } };
++    // The form marks its fields by the service's key names (LINEAR_API_KEY), also for a second account's or colliding server's keys.
++    return { status: 400, body: { error: `${plan.name} needs ${what}.`, plan, missing: { ...missing, keys: missing.keys.map((k) => serviceKey(k, account, plan.name)) } } };
+   }
+ 
+   // The keys into the vault, one by one, on stdin (never argv: command lines are readable by every user).

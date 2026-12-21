@@ -1,0 +1,75 @@
+diff --git a/server/sitefilter.test.ts b/server/sitefilter.test.ts
+index 10bec63..1da05fc 100644
+--- a/server/sitefilter.test.ts
++++ b/server/sitefilter.test.ts
+@@ -99,3 +99,13 @@ test('storageForSite: https origins of the site only', () => {
+   );
+   assert.deepEqual(out, [{ origin: 'https://dashboard.stripe.com', items: [['a', '1']] }]);
+ });
++
++test('sitesOf excludes bare public and private suffixes from handoff candidates (#2715 residual)', () => {
++  const listed = sitesOf([
++    { name: 'bad1', value: '1', domain: '.github.io' },
++    { name: 'bad2', value: '1', domain: '.vercel.app' },
++    { name: 'bad3', value: '1', domain: '.co.uk' },
++    { name: 'ok', value: '2', domain: 'alice.github.io' },
++  ]);
++  assert.deepEqual(listed, [{ site: 'alice.github.io', cookies: 1, blocked: null }]);
++});
+diff --git a/server/sitefilter.ts b/server/sitefilter.ts
+index 757c523..8d4c2d9 100644
+--- a/server/sitefilter.ts
++++ b/server/sitefilter.ts
+@@ -100,7 +100,8 @@ export function sitesOf(all: Cookie[]): { site: string; cookies: number; blocked
+   for (const c of all) {
+     if (!c?.domain) continue;
+     const s = siteOf(c.domain);
+-    if (s) m.set(s, (m.get(s) ?? 0) + 1);
++    if (!s || getPublicSuffix(s, { allowPrivateDomains: true }) === s) continue;
++    m.set(s, (m.get(s) ?? 0) + 1);
+   }
+   return [...m.entries()].map(([site, cookies]) => ({ site, cookies, blocked: blockedSite(site) })).sort((a, b) => b.cookies - a.cookies || a.site.localeCompare(b.site));
+ }
+diff --git a/server/sitelogins.test.ts b/server/sitelogins.test.ts
+index 3f7c635..73b778d 100644
+--- a/server/sitelogins.test.ts
++++ b/server/sitelogins.test.ts
+@@ -983,3 +983,9 @@ test('a site that locks server sign-ins (Meta): a warning card first, the fill o
+     delete process.env.TASKDESK_BROWSER_EXITS;
+   }
+ });
++
++test('siteOf refuses bare public and private suffixes instead of falling back to last 2 labels (#2715 residual)', () => {
++  for (const s of ['github.io', 'vercel.app', 'pages.dev', 'co.uk']) {
++    assert.equal(sl.siteOf(s), '', `${s} must not become an approval site`);
++  }
++});
+diff --git a/server/sitelogins.ts b/server/sitelogins.ts
+index c9b5250..cfc8cdd 100644
+--- a/server/sitelogins.ts
++++ b/server/sitelogins.ts
+@@ -26,6 +26,7 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { createHash, randomBytes } from 'node:crypto';
++import { getPublicSuffix } from 'tldts';
+ import { DATA_DIR } from './store.ts';
+ import { setAside } from './setaside.ts';
+ import { registrable } from './loginfill.ts';
+@@ -229,6 +230,7 @@ export function siteOf(host: string): string {
+   const h = normHost(host);
+   const r = registrable(h);
+   if (r) return r;
++  if (getPublicSuffix(h, { allowPrivateDomains: true }) === h) return '';
+   if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || !h.includes('.')) return h;
+   const l = h.split('.');
+   const n = l.length >= 3 && l[l.length - 1].length === 2 && SECOND_LEVEL.has(l[l.length - 2]) ? 3 : 2;
+@@ -1342,7 +1344,7 @@ export function requestChange(input: { person: string; taskId: string; taskTitle
+     taskId: input.taskId,
+     taskTitle: input.taskTitle.slice(0, 90),
+     reason,
+-    sites: host ? [siteOf(host)] : [],
++    sites: host && siteOf(host) ? [siteOf(host)] : [],
+     items: [{ vault: v.slug, ...(before ? { id: before.id } : {}), title: before?.title ?? ('fields' in input.change ? input.change.fields.title || input.change.fields.url || 'New login' : 'New login'), host }],
+     vaults: [v.slug],
+     minutes: 0,

@@ -1,0 +1,36 @@
+diff --git a/web/Browser.tsx b/web/Browser.tsx
+index 9ae11f0..5cf20bd 100644
+--- a/web/Browser.tsx
++++ b/web/Browser.tsx
+@@ -12,6 +12,7 @@ import { CloseButton, Surface } from './surface.tsx';
+ import { tabForUrl } from './tabpick.ts';
+ import { altGrText } from './keys.ts';
+ import { isTyping } from './typing.ts';
++import { inDemo } from './demolink.ts';
+ import { recordCant } from './undo.ts';
+ import { Count, Button, CloseX, Dot, IconButton, Notice, Skeleton } from "./ui.tsx";
+ import { Input } from "./components/ui/input.tsx";
+@@ -330,6 +331,7 @@ export function ServerBrowser({
+   }, []);
+ 
+   useEffect(() => {
++    if (inDemo()) return;
+     let closed = false;
+     let retry: ReturnType<typeof setTimeout> | null = null;
+     const connect = async () => {
+diff --git a/web/ConnectorCatalog.tsx b/web/ConnectorCatalog.tsx
+index d963199..b97a31a 100644
+--- a/web/ConnectorCatalog.tsx
++++ b/web/ConnectorCatalog.tsx
+@@ -136,7 +136,10 @@ function useCatalogList(urlFor: ((cursor?: string | null) => string) | null, ver
+         .catch((e) => n === seq.current && setError((e as Error).message))
+         .finally(() => n === seq.current && setLoading(false));
+     void read();
+-    return () => clearTimeout(poll);
++    return () => {
++      seq.current++;
++      clearTimeout(poll);
++    };
+   }, [url, version]);
+   const loadMore = () => {
+     if (!page?.next || more || !urlFor) return;
